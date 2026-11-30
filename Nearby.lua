@@ -1,5 +1,5 @@
 local _,A=...
-A.NEARBY_TTL=30;A.NEARBY_ROWS=8
+A.NEARBY_TTL=30
 function A.TargetingLocked()
  if type(InCombatLockdown)~='function'then return false end
  local ok,value=pcall(InCombatLockdown)
@@ -45,7 +45,7 @@ function A.NearbyIdentityText(e)
  return level,class
 end
 function A.InitNearby()
- A.nearbySeen={};A.nearbyPage=1
+ A.nearbySeen={}
  if A.db.options.nearbyEnabled==nil then A.db.options.nearbyEnabled=true end
  if A.db.options.nearbyShown==nil then A.db.options.nearbyShown=true end
  if A.InitSoundAlerts then A.InitSoundAlerts()end
@@ -80,7 +80,7 @@ function A.NearbyList(now)
  return out,gnomes
 end
 function A.ClearNearby()
- A.nearbySeen={};A.nearbyPage=1
+ A.nearbySeen={}
  A.audioPending={};A.audioExtraDue=nil
  A.partyAlertPending={}
  if A.nearbyFrame then A.RefreshNearby(clock())end
@@ -110,6 +110,21 @@ local function hideNearbyTooltip()
  for _,row in ipairs(A.nearbyRows or {})do if owner==row.hitFrame then GameTooltip:Hide();return end end
 end
 local nearbyRefreshing=false
+local function nearbyRow(i)
+ local row={};local f=CreateFrame('Frame',nil,A.nearbyFrame);row.displayFrame=f;row.frame=f
+ f:SetSize(332,21);f:SetPoint('TOPLEFT',4,-24-(i-1)*22);f:EnableMouse(false)
+ row.level=label(f,5,-5,24);row.name=label(f,35,-5,118);row.class=label(f,159,-5,80);row.detail=label(f,245,-5,81);row.detail:SetJustifyH('RIGHT')
+ A.nearbyRows[i]=row
+end
+local function nearbyHit(row,i,layer)
+ local hit=CreateFrame('Button',nil,layer,'SecureActionButtonTemplate');row.hitFrame=hit;row.frame=hit
+ hit:Hide();hit:SetSize(332,21);hit:SetPoint('TOPLEFT',layer,'TOPLEFT',4,-24-(i-1)*22)
+ hit:RegisterForClicks('LeftButtonDown','LeftButtonUp');A.AddNameHover(hit)
+ hit:SetScript('OnEnter',function(self)
+   local e=row.data;if not A.TargetingLocked()and e and GameTooltip then local level,class=A.NearbyIdentityText(e);GameTooltip:SetOwner(self,'ANCHOR_LEFT');GameTooltip:SetText(e.name);GameTooltip:AddLine('Level '..level..' | '..class..' | '..(e.race or 'Unknown race'),1,0.75,0.35);GameTooltip:AddLine('Left-click: try targeting this character. Rows are display-only in combat.',0.8,0.9,1,true);GameTooltip:AddLine('Last seen '..math.max(0,clock()-e.seen)..'s ago. Recently observed, not a measured distance.',0.8,0.85,0.9,true);GameTooltip:Show()end
+  end)
+  hit:SetScript('OnLeave',function()if GameTooltip then GameTooltip:Hide()end end)
+end
 local function refreshNearbyAge(row,e,now)
  if not e then row.nearbyAge=nil;return end
  local age=math.floor(math.max(0,now-e.seen))
@@ -135,15 +150,21 @@ local function renderNearby(now)
  A.nearbyHidden=nil
  local enabled=A.db.options.nearbyEnabled~=false
  local locked=A.TargetingLocked()
- local opts=A.db.options;local pages=math.max(1,math.ceil(#entries/A.NEARBY_ROWS));A.nearbyPage=math.max(1,math.min(A.nearbyPage or 1,pages))
+ local opts=A.db.options
+ -- Only passive display rows may grow in combat. Secure hits are created
+ -- lazily on the next unlocked render, with the sibling click layer hidden.
+ if not opts.nearbyCollapsed then
+  for i=#A.nearbyRows+1,#entries do nearbyRow(i)end
+ end
  -- Snapshot values, not mutable contact tables: scans update entries in place.
  -- seen affects ordering/age only, never the target identity or row geometry.
- local state={enabled,locked,not not opts.nearbyCollapsed,not not opts.nearbyLocked,A.nearbyPage,#entries,gnomes,not not A.nearbyDragging}
+ -- Keep the retired page slot reserved so geometry cache indices stay stable.
+ local state={enabled,locked,not not opts.nearbyCollapsed,not not opts.nearbyLocked,false,#entries,gnomes,not not A.nearbyDragging}
  local function add(v)if v==nil then v=false end;state[#state+1]=v end
  local w=A.nearbyFrame
  add(A.Safe(w.GetLeft,w));add(A.Safe(w.GetTop,w));add(A.Safe(w.GetEffectiveScale,w));add(A.Safe(UIParent.GetEffectiveScale,UIParent));add(w:GetHeight())
  for i,row in ipairs(A.nearbyRows)do
-  local e=not opts.nearbyCollapsed and entries[(A.nearbyPage-1)*A.NEARBY_ROWS+i]or nil
+  local e=not opts.nearbyCollapsed and entries[i]or nil
   add(e and e.guid);add(e and e.name);add(e and e.race)
   local level,class=A.NearbyIdentityText(e or {});add(level);add(class)
   add(e and((A.rosterTargetNames and A.rosterTargetNames[e.name])or e.name))
@@ -153,7 +174,7 @@ local function renderNearby(now)
  if not changed then for i,v in ipairs(state)do if previous[i]~=v then changed=true;break end end end
  if not changed then
   for i,row in ipairs(A.nearbyRows)do
-   row.data=not opts.nearbyCollapsed and entries[(A.nearbyPage-1)*A.NEARBY_ROWS+i]or nil
+   row.data=not opts.nearbyCollapsed and entries[i]or nil
    refreshNearbyAge(row,row.data,now)
   end
   return
@@ -169,13 +190,11 @@ local function renderNearby(now)
  A.nearbyHeaderText:SetText(enabled and('Nearby |cff00bfff'..#entries..'|r G:|cffffb347'..gnomes..'|r')or'Nearby paused')
  A.nearbyButtons.collapse:SetText(opts.nearbyCollapsed and '+'or'-')
  A.nearbyButtons.lock:SetText(opts.nearbyLocked and 'L'or'U')
- local paged=pages>1 and not opts.nearbyCollapsed
- for _,key in ipairs({'previous','next'})do if paged then A.nearbyButtons[key]:Show()else A.nearbyButtons[key]:Hide()end end
- A.nearbyButtons.previous:SetEnabled(A.nearbyPage>1);A.nearbyButtons.next:SetEnabled(A.nearbyPage<pages)
  local count=0
  for i,row in ipairs(A.nearbyRows)do
-  local e=not opts.nearbyCollapsed and entries[(A.nearbyPage-1)*A.NEARBY_ROWS+i]or nil
+  local e=not opts.nearbyCollapsed and entries[i]or nil
   row.data=e
+  if not locked and layer and e and not row.hitFrame then nearbyHit(row,i,layer)end
   if not locked and row.hitFrame then
    local target=e and((A.rosterTargetNames and A.rosterTargetNames[e.name])or e.name)or false
    if row.nearbyBoundTarget~=target then
@@ -209,7 +228,7 @@ local function renderNearby(now)
    layer:SetScale(1);layer:SetPoint(point,UIParent,relative,x,y)
   end
   layer:SetSize(340,w:GetHeight())
-  for _,row in ipairs(A.nearbyRows)do if row.data then row.hitFrame:Show()else row.hitFrame:Hide()end end
+  for _,row in ipairs(A.nearbyRows)do if row.hitFrame then if row.data then row.hitFrame:Show()else row.hitFrame:Hide()end end end
   if opts.nearbyShown and count>0 and not A.nearbyDragging then layer:Show()end
  end
  -- Height/clamping can change actual coordinates during the redraw itself.
@@ -240,7 +259,7 @@ end
 function A.CreateNearbyUI()
  if A.nearbyFrame or not A.db or A.TargetingLocked()then return end
  local w=CreateFrame('Frame','BIHGGKTNearby',UIParent,BackdropTemplateMixin and 'BackdropTemplate'or nil);A.nearbyFrame=w
- w:SetSize(340,24);w:SetPoint('TOPRIGHT',UIParent,'TOPRIGHT',-30,-190);w:SetFrameStrata('MEDIUM');w:SetClampedToScreen(true);w:SetMovable(true)
+ w:SetSize(340,24);w:SetPoint('TOPRIGHT',UIParent,'TOPRIGHT',-30,-190);w:SetFrameStrata('MEDIUM');w:SetClampedToScreen(false);w:SetMovable(true)
  w:SetBackdrop({bgFile='Interface\\Buttons\\WHITE8X8',edgeFile='Interface\\Buttons\\WHITE8X8',edgeSize=1});w:SetBackdropColor(0.02,0.025,0.03,0.93);w:SetBackdropBorderColor(0.65,0.70,0.75,1)
  local pos=A.db.options.nearbyPosition;if pos then w:ClearAllPoints();w:SetPoint(pos[1],UIParent,pos[2],pos[3],pos[4])end
  local head=CreateFrame('Frame',nil,w);head:SetPoint('TOPLEFT');head:SetSize(340,24);head:EnableMouse(true);head:RegisterForDrag('LeftButton')
@@ -264,8 +283,6 @@ function A.CreateNearbyUI()
  b.history=tiny(head,'H',223,function()A.OpenView('Encounters',false)end,'Open the historical Alliance encounter log')
  b.lock=tiny(head,'U',242,function()A.db.options.nearbyLocked=not A.db.options.nearbyLocked;A.RefreshNearby(clock())end,function()return A.db.options.nearbyLocked and 'Unlock nearby window position'or'Lock nearby window position'end)
  b.collapse=tiny(head,'-',261,function()A.db.options.nearbyCollapsed=not A.db.options.nearbyCollapsed;A.RefreshNearby(clock())end,'Collapse / expand the nearby list (count stays visible)')
- b.previous=tiny(head,'<',280,function()A.nearbyPage=(A.nearbyPage or 1)-1;A.RefreshNearby(clock())end,'Previous nearby-player page')
- b.next=tiny(head,'>',299,function()A.nearbyPage=(A.nearbyPage or 1)+1;A.RefreshNearby(clock())end,'Next nearby-player page')
  b.close=tiny(head,'X',318,function()A.ToggleNearby(false)end,'Hide nearby window; restore with /gkt nearby or Settings');b.close.label:SetTextColor(1,0.35,0.3)
  -- The protected click tree is a sibling, never a display descendant.
  -- Missing state-driver support fails closed: display only, no secure hits.
@@ -283,21 +300,6 @@ function A.CreateNearbyUI()
   RegisterStateDriver(layer,'nearby','[combat] closed; available');A.nearbyClickLayer=layer
  end
  A.nearbyRows={}
- for i=1,A.NEARBY_ROWS do
-  local row={};local f=CreateFrame('Frame',nil,w);row.displayFrame=f;row.frame=f
-  f:SetSize(332,21);f:SetPoint('TOPLEFT',4,-24-(i-1)*22);f:EnableMouse(false)
-  local hit
-  if layer then
-   hit=CreateFrame('Button',nil,layer,'SecureActionButtonTemplate');row.hitFrame=hit;row.frame=hit
-   hit:SetSize(332,21);hit:SetPoint('TOPLEFT',layer,'TOPLEFT',4,-24-(i-1)*22)
-   hit:RegisterForClicks('LeftButtonDown','LeftButtonUp');A.AddNameHover(hit)
-  end
-  row.level=label(f,5,-5,24);row.name=label(f,35,-5,118);row.class=label(f,159,-5,80);row.detail=label(f,245,-5,81);row.detail:SetJustifyH('RIGHT')
-  if hit then hit:SetScript('OnEnter',function(self)
-   local e=row.data;if not A.TargetingLocked()and e and GameTooltip then local level,class=A.NearbyIdentityText(e);GameTooltip:SetOwner(self,'ANCHOR_LEFT');GameTooltip:SetText(e.name);GameTooltip:AddLine('Level '..level..' | '..class..' | '..(e.race or 'Unknown race'),1,0.75,0.35);GameTooltip:AddLine('Left-click: try targeting this character. Rows are display-only in combat.',0.8,0.9,1,true);GameTooltip:AddLine('Last seen '..math.max(0,clock()-e.seen)..'s ago. Recently observed, not a measured distance.',0.8,0.85,0.9,true);GameTooltip:Show()end
-  end)
-  hit:SetScript('OnLeave',function()if GameTooltip then GameTooltip:Hide()end end)end;A.nearbyRows[i]=row
- end
  -- Display-only resize notifications may run in combat; RefreshNearby keeps
  -- protected writes deferred and ignores callbacks caused by its own layout.
  w:SetScript('OnSizeChanged',function()A.RefreshNearby(clock())end)

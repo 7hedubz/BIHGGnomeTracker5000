@@ -480,7 +480,8 @@ assert(A.nearbyRows[1].frame.attrs.macrotext1==frozenMacro,'combat display chang
 assert(not rawget(A.nearbyFrame,'protected'),'display root must have no protected descendants or anchor dependents')
 for _,row in ipairs(A.nearbyRows)do
  assert(row.displayFrame.parent==A.nearbyFrame and row.displayFrame.mouse==false and not rawget(row.displayFrame,'highlightTexture')and not row.displayFrame.scripts.OnEnter,'display rows have neither mouse nor hover feedback')
- assert(row.hitFrame.parent==A.nearbyClickLayer and not row.hitFrame:IsVisible(),'all old/new native click and highlight areas inherit securely hidden state')
+ if row.hitFrame then assert(row.hitFrame.parent==A.nearbyClickLayer and not row.hitFrame:IsVisible(),'existing native click and highlight areas inherit securely hidden state')
+ else assert(row.frame==row.displayFrame and not rawget(row.displayFrame,'protected'),'combat-born rows have no secure action until regen')end
 end
 assert(not GameTooltip.shown,'combat entry closes the old target tooltip')
 GameTooltip:SetOwner(A.nearbyButtons.clear,'ANCHOR_TOP');GameTooltip:SetText('Clear help');GameTooltip:Show();A.RefreshNearby(now+5)
@@ -541,9 +542,8 @@ local beforePreview=#soundCalls;A.alliancePreviewButton.scripts.OnClick()
 assert(#soundCalls==beforePreview+1 and soundCalls[#soundCalls][2]=='SFX','Preview uses selected channel through actual UI handler')
 for i=1,10 do A.NearbyNotice('Player-page-'..i,'Extra'..i..'-Realm',i<=3 and'Gnome'or'Human','Alliance',now,false,true)end
 A.RefreshNearby(now);local all=A.NearbyList(now)
-assert(A.nearbyButtons.next:IsShown()and A.nearbyCount==12,'long nearby list exposes paging controls')
-A.nearbyButtons.next.scripts.OnClick();assert(A.nearbyPage==2 and A.nearbyRows[1].data.guid==all[9].guid,'next page follows Gnome-first ordering without duplicate rows')
-A.nearbyButtons.previous.scripts.OnClick();assert(A.nearbyPage==1,'previous page restores first entries')
+assert(not A.nearbyButtons.next and not A.nearbyButtons.previous and A.nearbyCount==12,'long nearby list grows without paging controls')
+for i,e in ipairs(all)do assert(A.nearbyRows[i].data.guid==e.guid and A.nearbyRows[i].displayFrame:IsShown(),'all rows follow Gnome-first ordering without pages or duplicate slots')end
 for i=1,5 do event('NAME_PLATE_UNIT_REMOVED','nameplate'..i);units['nameplate'..i]=nil end
 for i=1,31 do tick()end
 assert(A.nearbyCount==0 and A.nearbyFrame.height==24,'expired sightings leave only the Spy-style header')
@@ -602,7 +602,7 @@ DEFAULT_CHAT_FRAME.AddMessage=function(_,text)debugOutput[#debugOutput+1]=text e
 local publicBefore=#partyMessages;local addonBefore=#sent
 event('ADDON_ACTION_BLOCKED','BIHGGnomeKillTracker5000','SendChatMessage()');SlashCmdList.BIHGGKT('debug')
 local debugText=table.concat(debugOutput,' ')
-assert(A.VERSION=='1.10.6'and tocVersion==A.VERSION,'release metadata matches actual TOC')
+assert(A.VERSION=='1.10.7'and tocVersion==A.VERSION,'release metadata matches actual TOC')
 assert(not debugText:find('BIHG own death outcomes',1,true),'actual slash must not expose retired death diagnostics')
 assert(debugText:find('BIHG report status:',1,true)and debugText:find('ADDON_ACTION_BLOCKED',1,true)and debugText:find('SendChatMessage()',1,true),'actual event and slash wiring expose protected-send diagnostics')
 assert(#partyMessages==publicBefore and #sent==addonBefore,'debug command is local-only and never posts a test message')
@@ -676,8 +676,8 @@ local createdBefore=#frames
 transition(true)
 for i=1,10 do A.NearbyNotice('Player-live-'..i,'Live'..i..'-Realm',i==10 and'Gnome'or'Human','Alliance',now+i,false,true,40+i,'Mage')end
 A.RefreshNearby(now+10)
-assert(#frames==createdBefore and A.nearbyRows[1].data.name=='Live10-Realm','combat reuses all precreated rows with live Gnome-first sorting')
-A.nearbyButtons.next.scripts.OnClick();assert(A.nearbyPage==2 and A.nearbyRows[1].data,'combat paging remains live')
+assert(#frames==createdBefore and A.nearbyRows[1].data.name=='Live10-Realm','combat reuses sufficient pooled display rows with live Gnome-first sorting')
+for i,e in ipairs(A.NearbyList(now+10))do assert(A.nearbyRows[i].data==e and A.nearbyRows[i].displayFrame:IsShown(),'all combat contacts remain displayed without paging')end
 A.nearbyButtons.collapse.scripts.OnClick();assert(A.nearbyFrame.height==24 and not A.nearbyRows[1].displayFrame:IsShown(),'combat collapse changes only the unprotected display')
 A.nearbyButtons.collapse.scripts.OnClick();A.ToggleNearby(false);assert(not A.nearbyFrame:IsShown());A.ToggleNearby(true)
 A.NearbyNotice('Player-live-10','Live10-Realm','Gnome','Alliance',now+11,true,true)
@@ -689,7 +689,7 @@ A.NearbyNotice('Player-live-current','Current-Surname','Gnome','Alliance',now,fa
 transition(false);assert(not A.nearbyClickLayer:IsShown(),'no automatic ghost targets on available state')
 event('PLAYER_REGEN_ENABLED')
 assert(A.nearbyRows[1].hitFrame:IsVisible()and A.nearbyRows[1].hitFrame.attrs.macrotext1:find('Current-Surname',1,true),'only current identity becomes clickable after combat')
-for i=2,A.NEARBY_ROWS do local hit=A.nearbyRows[i].hitFrame;assert(not hit:IsVisible()and not hit.attrs.type1 and not hit.attrs.macrotext1,'all unused stale actions cleared before layer shows')end
+for i=2,#A.nearbyRows do local hit=A.nearbyRows[i].hitFrame;if hit then assert(not hit:IsVisible()and not hit.attrs.type1 and not hit.attrs.macrotext1,'all unused stale actions cleared before layer shows')end end
 assert(not rawget(A.nearbyFrame,'protected')and A.nearbyFrame:GetWidth()==340 and A.nearbyRows[1].displayFrame:GetWidth()==332)
 A.nearbyFrame.left=73;A.nearbyFrame.top=412;A.nearbyFrame.GetEffectiveScale=function()return 0.5 end
 A.RefreshNearby(now)

@@ -19,6 +19,10 @@ jobs:
       - run: luajit tests/performance_retention.lua .
       - run: luajit tests/shared_cache.lua .
       - run: luajit tests/encounters.lua .
+      - run: luajit tests/confirmed_encounter_kills.lua .
+      - run: luajit tests/ui_scrolling.lua .
+      - run: luajit tests/scroll_performance.lua .
+      - run: luajit tests/nearby_growth.lua .
       - run: luajit tests/encounter_metadata.lua .
       - run: luajit tests/encounter_retention.lua .
       - run: luajit tests/dashboard.lua .

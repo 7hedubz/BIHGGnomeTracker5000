@@ -80,7 +80,7 @@ function A.OpenSoundPicker(kind)
 end
 function A.SelectPeriod(period)
  if A.TargetingLocked()then return false end
- A.period=period;A.page=1;A.chartRange=nil;A.chartDateError=nil;A.chartDatesDirty=nil;A.chartDragging=nil
+ A.period=period;A.tableOffset=0;A.chartRange=nil;A.chartDateError=nil;A.chartDatesDirty=nil;A.chartDragging=nil
  if A.chartFromInput then A.chartFromInput:ClearFocus();A.chartToInput:ClearFocus()end
  A.RefreshUI()
 end
@@ -171,6 +171,38 @@ function A.RenderCharts(now)
  end
 end
 function A.RequestUIRefresh()A.uiDirty=true end
+function A.SetTableOffset(offset)
+ if A.TargetingLocked()or not A.window or not A.window:IsShown()or(A.mode~='Leaderboard'and A.mode~='Encounters')then return end
+ if A.uiDirty or not A.tableData or A.tableMode~=A.mode or A.tablePeriod~=A.period then A.RefreshUI()end
+ local value=math.max(0,math.min(A.tableMaximum or 0,math.floor(offset+0.5)))
+ if value~=A.tableOffset then A.tableOffset=value;A.RenderTableRows()end
+end
+-- Scrolling changes only the viewport. Reuse the last complete data snapshot;
+-- normal dirty/timer/filter refreshes still rebuild it from authoritative data.
+function A.RenderTableRows()
+ if A.TargetingLocked()or not A.window or not A.window:IsShown()or not A.tableData
+  or A.tableMode~=A.mode or A.tablePeriod~=A.period then return end
+ local data=A.tableData;local groupCount=A.tableGroupCount;local encounters=A.mode=='Encounters'
+ local owner=GameTooltip and A.Safe(GameTooltip.GetOwner,GameTooltip)
+ if owner then for _,row in ipairs(A.rows)do if owner==row.button then GameTooltip:Hide();break end end end
+ A.tableMaximum=math.max(0,#data-12);A.tableOffset=math.max(0,math.min(A.tableOffset or 0,A.tableMaximum))
+ A.updatingTableScrollbar=true;A.tableScrollbar:SetMinMaxValues(0,A.tableMaximum);A.tableScrollbar:SetValue(A.tableOffset);A.updatingTableScrollbar=nil
+ A.tableScrollbar:EnableMouse(A.tableMaximum>0)
+ A.pageLabel:SetText(string.format('%d %s | Rows %d-%d of %d',groupCount,encounters and'players'or'aliases',#data>0 and A.tableOffset+1 or 0,math.min(#data,A.tableOffset+12),#data))
+ for i,row in ipairs(A.rows) do
+  local r=data[A.tableOffset+i]
+  if r then
+   local color=(encounters and r.race=='Gnome') and '|cffffb347' or ((r.isOwn or r.name==A.owner) and '|cff66ddff' or '|cffffffff')
+   local label=r.isGroup and ((A.expanded[r.id] and '[-] ' or '[+] ')..r.name..' ('..#r.children..')') or ((r.child and '   ' or '')..A.DisplayName(r.name))
+
+   row.data=r;local targetName
+   if encounters then targetName=r.targetName elseif r.isGroup then if #r.children==1 then targetName=r.children[1].name end else targetName=r.name end
+   A.BindTargetButton(row.button,targetName);row[1]:SetText(color..label..'|r');row.button:Show()
+   if encounters then local level,class=A.NearbyIdentityText(r);row[1]:SetText(color..level..'|r');row[2]:SetText(color..label..'|r');row[3]:SetText(color..class..'|r');row[4]:SetText(color..r.race..'|r');row[5]:SetText(date('!%m-%d %H:%M',r.last));row[6]:SetText(tostring(r.daysSeen));row[7]:SetText(r.race=='Gnome'and tostring(r.confirmedKills)or'-')
+   else row[2]:SetText(tostring(r.k))end
+  else row.data=nil;A.BindTargetButton(row.button,nil);row.button:Hide();for _,cell in ipairs(row) do cell:SetText('') end end
+ end
+end
 function A.RefreshUIStatus()
  if not A.window or not A.window:IsShown()or A.TargetingLocked()then return end
  local status=(A.syncStatus or(A.guildKey and'Waiting for peers'or'Waiting for guild membership')):gsub(' %- member reports unverified$','')
@@ -197,7 +229,7 @@ function A.RefreshUI()
  for label,b in pairs(A.navButtons) do style(b,A.mode==label) end
  for i,b in ipairs(A.periodButtons) do style(b,A.frames[i]==period) end
  local tabular=A.mode=='Leaderboard' or A.mode=='Encounters';local encounters=A.mode=='Encounters'
- if tabular then A.tablePane:Show();A.previousButton:Show();A.nextButton:Show() else A.tablePane:Hide();A.previousButton:Hide();A.nextButton:Hide() end
+ if tabular then A.tablePane:Show();A.tableScrollbar:Show() else A.tablePane:Hide();A.tableScrollbar:Hide() end
  if A.mode=='Charts' then A.chartsPane:Show() else A.chartsPane:Hide() end
  if A.mode=='Settings' then A.settingsPane:Show() else A.settingsPane:Hide() end
  local canPost=A.CanPostTopReport()
@@ -213,9 +245,9 @@ function A.RefreshUI()
  elseif A.mode=='Settings' then
   A.heading:SetText('SETTINGS | Account identity and local notifications');A.pageLabel:SetText('Account-wide alias');return
  end
- local xs=encounters and{0,54,330,510,640,822}or{0,694}
- local widths=encounters and{54,276,180,130,182,102}or{684,230}
- for j=1,6 do
+ local xs=encounters and{0,54,290,442,550,688,786}or{0,674}
+ local widths=encounters and{54,236,152,108,138,98,118}or{664,230}
+ for j=1,7 do
   local header=A.headers[j]
   if widths[j]then header:ClearAllPoints();header:SetPoint('TOPLEFT',xs[j],0);header:SetWidth(widths[j]);header:Show()else header:Hide()end
   for i,row in ipairs(A.rows)do
@@ -226,12 +258,13 @@ function A.RefreshUI()
  local data={}
  if encounters then
   A.heading:SetText('ALLIANCE ENCOUNTERS | Last 90 days; newest 2000 players account-wide')
-  local labels={'Level','Character','Class','Race','Last seen','Days seen'};for j,label in ipairs(labels)do A.headers[j]:SetText(label)end
+  local labels={'Level','Character','Class','Race','Last seen','Days seen','Confirmed Kill'};for j,label in ipairs(labels)do A.headers[j]:SetText(label)end
+  local confirmed=A.ConfirmedEncounterKills and A.ConfirmedEncounterKills()or{}
   local first=A.FirstDay(period,now)
   for guid,r in pairs(A.KnownEncounters()) do
    local include=period=='Lifetime'
    for day in pairs(r.days or {}) do if day>=first and day<=A.Day(now) then include=true;break end end
-   if include then local days=0;for _ in pairs(r.days or{})do days=days+1 end;data[#data+1]={name=r.name or guid,targetName=r.name,race=r.race or '?',first=r.first,last=r.last,level=A.EncounterLevel(r.level),class=A.EncounterClass(r.class),daysSeen=days} end
+   if include then local days=0;for _ in pairs(r.days or{})do days=days+1 end;data[#data+1]={guid=guid,confirmedKills=confirmed[guid]or 0,name=r.name or guid,targetName=r.name,race=r.race or '?',first=r.first,last=r.last,level=A.EncounterLevel(r.level),class=A.EncounterClass(r.class),daysSeen=days} end
   end
   table.sort(data,function(a,b)
    if a.last~=b.last then return a.last>b.last end;return a.name<b.name
@@ -250,20 +283,8 @@ function A.RefreshUI()
  if not encounters and A.ascending then local reversed={};for i=#data,1,-1 do reversed[#reversed+1]=data[i] end;data=reversed end
  local groupCount=#data
  if not encounters then local flat={};for _,g in ipairs(data) do flat[#flat+1]=g;if A.expanded[g.id] then for _,child in ipairs(g.children) do child.child=true;flat[#flat+1]=child end end end;data=flat end
- local pages=math.max(1,math.ceil(#data/12));A.page=math.max(1,math.min(A.page or 1,pages));A.pageLabel:SetText(string.format('Page %d / %d (%d %s)',A.page,pages,groupCount,encounters and 'players' or 'aliases'))
- for i,row in ipairs(A.rows) do
-  local r=data[(A.page-1)*12+i]
-  if r then
-   local color=(encounters and r.race=='Gnome') and '|cffffb347' or ((r.isOwn or r.name==A.owner) and '|cff66ddff' or '|cffffffff')
-   local label=r.isGroup and ((A.expanded[r.id] and '[-] ' or '[+] ')..r.name..' ('..#r.children..')') or ((r.child and '   ' or '')..A.DisplayName(r.name))
-
-   row.data=r;local targetName
-   if encounters then targetName=r.targetName elseif r.isGroup then if #r.children==1 then targetName=r.children[1].name end else targetName=r.name end
-   A.BindTargetButton(row.button,targetName);row[1]:SetText(color..label..'|r');row.button:Show()
-   if encounters then local level,class=A.NearbyIdentityText(r);row[1]:SetText(color..level..'|r');row[2]:SetText(color..label..'|r');row[3]:SetText(color..class..'|r');row[4]:SetText(color..r.race..'|r');row[5]:SetText(date('!%m-%d %H:%M',r.last));row[6]:SetText(tostring(r.daysSeen))
-   else row[2]:SetText(tostring(r.k))end
-  else row.data=nil;A.BindTargetButton(row.button,nil);row.button:Hide();for _,cell in ipairs(row) do cell:SetText('') end end
- end
+ A.tableData=data;A.tableGroupCount=groupCount;A.tableMode=A.mode;A.tablePeriod=A.period
+ A.RenderTableRows()
 end
 function A.ToggleUI()
  if A.TargetingLocked()then return false end
@@ -274,7 +295,7 @@ function A.OpenView(mode,toggle)
  if A.TargetingLocked()then return false end
  if not A.window then A.CreateUI() end
  if toggle and A.window:IsShown() and A.mode==mode then A.window:Hide();return end
- if A.mode~=mode then A.mode=mode;A.page=1;A.sort=mode=='Encounters' and 'last' or 'kills';A.ascending=false end
+ if A.mode~=mode then A.mode=mode;A.tableOffset=0;A.sort=mode=='Encounters' and 'last' or 'kills';A.ascending=false end
  A.window:Show();A.RefreshUI()
 end
 function A.RefreshTopPostControls()
@@ -363,12 +384,12 @@ function A.CreateUI()
  text(card,'small',12,-10,900):SetText('YOUR GNOME KILLS');A.statCards[1]={value=text(card,'large',12,-32,898)}
  A.summary=text(w,'small',20,-227,920);A.heading=text(w,'small',20,-255,920)
  A.tablePane=CreateFrame('Frame',nil,w);A.tablePane:SetPoint('TOPLEFT',18,-276);A.tablePane:SetSize(924,320)
- A.headers={};local xs={0,54,330,510,640,822};local widths={54,276,180,130,182,102};local sorts={'name','kills','name','last','last','last'}
- for i=1,6 do local idx=i;A.headers[i]=button(A.tablePane,'',xs[i],0,widths[i],function()if A.mode=='Encounters'then return end;local sort=sorts[idx];if A.sort==sort then A.ascending=not A.ascending else A.sort=sort;A.ascending=false end;A.page=1;A.RefreshUI()end,'Leaderboard: click to sort; click again to reverse. Encounter history is always newest first.')end
+ A.headers={};local xs={0,54,290,442,550,688,786};local widths={54,236,152,108,138,98,118};local sorts={'name','kills','name','last','last','last','last'}
+ for i=1,7 do local idx=i;A.headers[i]=button(A.tablePane,'',xs[i],0,widths[i],function()if A.mode=='Encounters'then return end;local sort=sorts[idx];if A.sort==sort then A.ascending=not A.ascending else A.sort=sort;A.ascending=false end;A.tableOffset=0;A.RefreshUI()end,'Leaderboard: click to sort; click again to reverse. Encounter history is always newest first.')end
  A.rows={};A.expanded={}
  for i=1,12 do
-  A.rows[i]={};for j=1,6 do A.rows[i][j]=text(A.tablePane,'small',xs[j]+5,-40-(i-1)*23,widths[j]-10)end
-  local row=A.rows[i];local hit=CreateFrame('Button',nil,A.tablePane,'SecureActionButtonTemplate');hit:SetPoint('TOPLEFT',0,-34-(i-1)*23);hit:SetSize(924,23);row.button=hit;hit:RegisterForClicks('LeftButtonDown','LeftButtonUp')
+  A.rows[i]={};for j=1,7 do A.rows[i][j]=text(A.tablePane,'small',xs[j]+5,-40-(i-1)*23,widths[j]-10)end
+  local row=A.rows[i];local hit=CreateFrame('Button',nil,A.tablePane,'SecureActionButtonTemplate');hit:SetPoint('TOPLEFT',0,-34-(i-1)*23);hit:SetSize(904,23);row.button=hit;hit:RegisterForClicks('LeftButtonDown','LeftButtonUp')
   A.AddNameHover(hit)
   hit:HookScript('OnEnter',function(self)
    local r=row.data
@@ -462,9 +483,13 @@ function A.CreateUI()
  A.audioStatusLabel=text(A.settingsPane,'small',610,-215,290);A.audioStatusLabel:SetWordWrap(true);A.audioStatusLabel:SetHeight(62)
  A.partyAlertToggle=button(A.settingsPane,'Party Alliance alerts: ON',20,-281,300,function()A.SetPartyAlertsEnabled(not A.db.options.partyAllianceAlerts);A.RefreshUI()end,'Automatically announce fresh readable Alliance sightings to PARTY only. OFF is the same as checking Silent on the tracker; local beeps and tracking stay active. No guild/raid fallback.')
  A.partyAlertStatusLabel=text(A.settingsPane,'small',340,-289,560)
- A.previousButton=button(w,'< Previous',18,-617,105,function()A.page=(A.page or 1)-1;A.RefreshUI()end)
- A.nextButton=button(w,'Next >',133,-617,85,function()A.page=(A.page or 1)+1;A.RefreshUI()end)
- A.pageLabel=text(w,'small',232,-625,255)
+ local scrollbar=CreateFrame('Slider',nil,A.tablePane);A.tableScrollbar=scrollbar
+ scrollbar:SetPoint('TOPLEFT',908,-34);scrollbar:SetSize(16,276);scrollbar:SetOrientation('VERTICAL');scrollbar:SetMinMaxValues(0,0);scrollbar:SetValueStep(1);scrollbar:SetObeyStepOnDrag(true)
+ local rail=scrollbar:CreateTexture(nil,'BACKGROUND');rail:SetAllPoints();rail:SetColorTexture(0.12,0.16,0.20,1)
+ local thumb=scrollbar:CreateTexture(nil,'ARTWORK');thumb:SetSize(14,32);thumb:SetColorTexture(0.65,0.48,0.25,1);scrollbar:SetThumbTexture(thumb)
+ scrollbar:SetScript('OnValueChanged',function(_,value)if not A.updatingTableScrollbar then A.SetTableOffset(value)end end)
+ scrollbar:EnableMouseWheel(true);scrollbar:SetScript('OnMouseWheel',function(_,delta)A.SetTableOffset((A.tableOffset or 0)-delta)end)
+ A.pageLabel=text(w,'small',20,-625,470)
  A.syncButton=button(w,'Refresh data',500,-617,140,function()A.RequestFullSync();A.syncStatus='Manual catchup queued; automatic sync remains on';A.RefreshUI()end,'Request a paced local/remote catchup. Automatic queries remain every minute out of combat without replaying all history each minute. No guild chat messages.')
  A.copyReportButton=button(w,'Copy report...',650,-617,140,A.ShowCopyReport,'Copy/Cut an editable report, one player per line. Charts use the selected UTC dates and Personal/Guild scope; other views use PERIOD. Never posts to chat.')
  A.reportButton=button(w,'Post to guild...',800,-617,142,A.ShowTopPreview,'Preview and confirm a guild-chat ranking for the selected period. Separate from silent automatic addon sync.')
@@ -496,9 +521,9 @@ function A.CreateUI()
  button(copy,'Select all',20,-394,160,function()edit:SetFocus();edit:HighlightText()end)
  button(copy,'Close',500,-394,160,function()copy:Hide()end)
  UISpecialFrames[#UISpecialFrames+1]='BIHGGKTCopyReport';copy:Hide()
- w:EnableMouseWheel(true);w:SetScript('OnMouseWheel',function(_,delta)if A.mode=='Leaderboard' or A.mode=='Encounters' then A.page=(A.page or 1)-(delta>0 and 1 or -1);A.RefreshUI()end end)
+ w:EnableMouseWheel(true);w:SetScript('OnMouseWheel',function(_,delta)A.SetTableOffset((A.tableOffset or 0)-delta)end)
  A.chartScope=A.db.options.chartScope=='Guild'and'Guild'or'Personal'
- A.period='Lifetime';for _,p in ipairs(A.frames)do if p==A.db.options.period then A.period=p end end;A.mode='Leaderboard';A.sort='kills';A.page=1
+ A.period='Lifetime';for _,p in ipairs(A.frames)do if p==A.db.options.period then A.period=p end end;A.mode='Leaderboard';A.sort='kills';A.tableOffset=0
  w:SetScript('OnHide',function()
   local owner=GameTooltip and A.Safe(GameTooltip.GetOwner,GameTooltip)
   if owner then for _,row in ipairs(A.rows)do if owner==row.button then GameTooltip:Hide();break end end end

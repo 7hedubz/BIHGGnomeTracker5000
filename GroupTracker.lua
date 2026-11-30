@@ -19,6 +19,7 @@ local function indexEvent(index,e,id)
  index.pairs[pair]=index.pairs[pair]or {};table.insert(index.pairs[pair],e)
  index.actors[e.actor]=index.actors[e.actor]or {};table.insert(index.actors[e.actor],e)
  index.keys[e]=id;index.reconciled[e.actor]=nil
+ index.confirmedRevision=(index.confirmedRevision or 0)+1
 end
 local function renameEvent(index,e,name)
  if e.name==name then return end
@@ -49,6 +50,53 @@ function A.RewriteGuildActorEvents(guildKey,guid,canonical)
  end
  index.reconciled[guid]=canonical
  return aliases
+end
+-- Read-only lifetime projection for the local Alliance encounter table. Only
+-- subject-confirmed H records qualify; anonymous baselines and old A/legacy
+-- history cannot establish how many confirmed kills belong to a victim.
+function A.ConfirmedEncounterKills()
+ local root=A.account or A.db;local actors={}
+ for name,r in pairs(root.characters or(A.db and A.db.owners)or{})do
+  local guid=r.characterGUID;local mapped=(root.characterGUIDs or{})[name]
+  if player(guid)and(not mapped or mapped==guid)then actors[guid]=true end
+ end
+ local actorList={};for guid in pairs(actors)do actorList[#actorList+1]=guid end;table.sort(actorList)
+ local guilds={};for guild in pairs(root.guildObservations or{})do guilds[#guilds+1]=guild end;table.sort(guilds)
+ local signature,stores={},{}
+ for _,actor in ipairs(actorList)do signature[#signature+1]=actor end
+ for _,guild in ipairs(guilds)do
+  local s,index=store(guild);stores[#stores+1]={s,index}
+  signature[#signature+1]=index;signature[#signature+1]=index.confirmedRevision or 0
+ end
+ local cached=A.confirmedEncounterCache;local same=cached and #cached.signature==#signature
+ if same then for i,v in ipairs(signature)do if cached.signature[i]~=v then same=false;break end end end
+ if same then return cached.counts end
+ local counts,parents,credited={},{},{}
+ local function find(key)
+  local parent=parents[key]
+  if not parent then parents[key]=key;return key end
+  if parent~=key then parents[key]=find(parent)end
+  return parents[key]
+ end
+ for _,entry in ipairs(stores)do
+  local s,index=entry[1],entry[2]
+  for _,actor in ipairs(actorList)do for _,e in ipairs(index.actors[actor]or{})do
+   if e.kind=='K'and e.provenance=='H'and player(e.target)and type(e.claim)=='string'then
+    local claim=(s.killAliases or{})[e.claim]or e.claim
+    local prefix=actor..':'..e.target..':'
+    local key=prefix..claim;find(key);credited[key]=e.target
+    local life=(s.killLives or{})[claim]
+    for _,alias in ipairs(life and life.aliasTokens or{})do parents[find(prefix..alias)]=find(key)end
+   end
+  end end
+ end
+ local seen={}
+ for key,target in pairs(credited)do
+  local canonical=find(key)
+  if not seen[canonical]then seen[canonical]=true;counts[target]=(counts[target]or 0)+1 end
+ end
+ A.confirmedEncounterCache={signature=signature,counts=counts}
+ return counts
 end
 function A.InitKillPolicy(now)
  if A.guildKey and not A.guildUnverified and A.members and A.members[A.owner]then
@@ -148,6 +196,7 @@ local function addGuildEvent(kind,name,actor,target,at,contribution,now,lifeAfte
     local previous=index.keys[old]
     if previous then
      s.events[previous]=nil;old.legacyTime=old.time;old.claim=claim;old.provenance=provenance
+     index.confirmedRevision=(index.confirmedRevision or 0)+1
      renameEvent(index,old,name);index.keys[old]=id;s.events[id]=old
      index.reconciled[actor]=nil
      A.groupPending[A.guildKey]=A.groupPending[A.guildKey]or{}
@@ -179,6 +228,7 @@ local function addGuildEvent(kind,name,actor,target,at,contribution,now,lifeAfte
  if s.events[id]then
   if provenance=='H'and s.events[id].provenance=='A'then
    s.events[id].provenance='H';A.groupPending[A.guildKey]=A.groupPending[A.guildKey]or{};A.groupPending[A.guildKey][id]=true
+   index.confirmedRevision=(index.confirmedRevision or 0)+1
    if A.QueueShare then A.QueueShare(false)end
   end
   return false
@@ -255,7 +305,7 @@ local function claimToken(v)
  return type(v)=='string'and #v<=96 and v:match('^Player%-%w[%w%-]*:%d+$')~=nil
 end
 function A.ImportHonorLineage(origin,id)
- local current=store();current.killLives=current.killLives or{};current.killAliases=current.killAliases or{};current.killRoots=current.killRoots or{}
+ local current,index=store();current.killLives=current.killLives or{};current.killAliases=current.killAliases or{};current.killRoots=current.killRoots or{}
  local chain,visited={},{}
  while id~='root'and not current.killAliases[id]do
   local life=origin.killLives[id];if not life or visited[id]then return false end
@@ -274,6 +324,7 @@ function A.ImportHonorLineage(origin,id)
   if not current.killAliases[life.id]then
    if (mapped.aliasCount or 0)>=64 then return false end
    mapped.aliasCount=(mapped.aliasCount or 0)+1;mapped.aliasTokens=mapped.aliasTokens or{};mapped.aliasTokens[#mapped.aliasTokens+1]=life.id
+   index.confirmedRevision=(index.confirmedRevision or 0)+1
   end
   current.killAliases[life.id]=canonical;current.killAliases[canonical]=canonical;parent=canonical
  end
@@ -300,7 +351,7 @@ addHonorClaim=function(name,actor,target,at,contribution,now,token,parent,proven
   or not claimToken(token)or(parent~='root'and not claimToken(parent))or token==parent
   or(provenance~='H'and not(historical and provenance=='A'))or type(at)~='number'or type(contribution)~='number'
   or at%1~=0 or contribution%1~=0 or at<1000000000 or at>now+5 or contribution>at+1 or contribution<at-A.WINDOW then return false end
- local s=store();s.killLives=s.killLives or{};s.killAliases=s.killAliases or{};s.killRoots=s.killRoots or{}
+ local s,index=store();s.killLives=s.killLives or{};s.killAliases=s.killAliases or{};s.killRoots=s.killRoots or{}
  local ancestor=parent~='root'and s.killAliases[parent]or nil
  if parent~='root'and not ancestor then
   A.honorClaimPending=A.honorClaimPending or{};local q=A.honorClaimPending
@@ -321,6 +372,7 @@ addHonorClaim=function(name,actor,target,at,contribution,now,token,parent,proven
  if not s.killAliases[token]then
   if life.aliasCount>=64 then return false end
   life.aliasCount=life.aliasCount+1;life.aliasTokens=life.aliasTokens or{};life.aliasTokens[#life.aliasTokens+1]=token
+  index.confirmedRevision=(index.confirmedRevision or 0)+1
  end
  s.killAliases[token]=id;s.killAliases[id]=id
  local added=addGuildEvent('K',name,actor,target,at,contribution,now,nil,id,provenance)

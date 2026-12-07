@@ -273,13 +273,31 @@ function A.GroupObserve(g,race,hostile,hp,now,dead)
  e.seen=now;if type(hp)=='number'and hp>0 then e.hp=math.max(e.hp or 0,hp)end
  if dead then return A.GroupDeath(g,now,true)end
 end
-function A.GroupDeath(g,now,corpseConfirmed,deathConfirmed,nativePK)
+local function nativeKiller(c,killer,t)
+ if not public(killer)or type(killer)~='string'or #killer>128 or not killer:match('^[%w%-]+$')then return end
+ if c.killerGUID and c.killerGUID~=killer then c.killerConflict=true;c.killerGUID=nil end
+ if c.killerConflict then return end
+ c.killerGUID=killer
+ if killer==(A.Safe and A.Safe(UnitGUID,'player'))and A.KillOutcome then A.KillOutcome('native personal killing blow',t,c.guid)end
+end
+function A.GroupDeath(g,now,corpseConfirmed,deathConfirmed,nativePK,killer)
  if not A.OpenWorldKillsAllowed() or not player(g)then return false end
  if corpseConfirmed~=true and A.killLifeAfter and A.killLifeAfter[g]then
   if not(A.ReadableKillCorpse and A.ReadableKillCorpse(g))then if A.KillOutcome then A.KillOutcome('rejected life',now,g)end;return false end
  end
  local e=A.groupTargets[g]
- if A.db.dead[g]then return false end
+ if A.db.dead[g]then
+  -- A corpse scan may win the callback race. Enrich only that same pending
+  -- life; never retime it, reopen an expired round or replace its authority.
+  local c=(A.killCandidates or{})[g]
+  if nativePK==true and c and not c.confirmed and not c.genericClosed and c.time==A.db.dead[g]
+   and now>=c.time and now-c.time<=8 then
+   nativeKiller(c,killer,now)
+   if not c.race and deathConfirmed==true and A.FreshHonorRace then c.race=A.FreshHonorRace(g)end
+  end
+  return false
+ end
+ if A.IsFriendlyHonorVictim and A.IsFriendlyHonorVictim(g,now)then return false end
  if not e and not((A.honorSightings or{})[g])and nativePK~=true then return false end
  A.killCandidates=A.killCandidates or{}
  local s=(A.honorSightings or{})[g]
@@ -289,6 +307,7 @@ function A.GroupDeath(g,now,corpseConfirmed,deathConfirmed,nativePK)
  A.killCandidates[g]={guid=g,time=now,guild=A.guildKey,
   race=race,parent=(A.honorParents or{})[g]or'root',
   eligible=not A.guildUnverified and A.members and A.members[A.owner]==true,owner=A.owner,ownerGUID=A.Safe and A.Safe(UnitGUID,'player')}
+ if nativePK==true then nativeKiller(A.killCandidates[g],killer,now)end
  A.groupTargets[g]=nil;A.encounters[g]=nil;A.db.dead[g]=now
  if A.KillOutcome then A.KillOutcome('native death candidate',now,g)end
  if A.auras then A.auras[g]=nil end
@@ -570,7 +589,7 @@ end
 -- Personal HK evidence is receiver-local. Historical race is not fresh proof.
 local function text(v)return public(v)and type(v)=='string'and #v>0 and #v<=256 and not v:find('[%c|]')end
 local killReasons={['Gnome identified']=true,['participant debuff accepted']=true,['participant debuff unknown']=true,
- ['native death candidate']=true,['local HK confirmed']=true,['honor confirmation unavailable']=true,
+ ['native death candidate']=true,['native personal killing blow']=true,['local HK confirmed']=true,['honor confirmation unavailable']=true,
  ['ambiguous HK']=true,['HK unconfirmed']=true,['credit committed']=true,['credit deduplicated']=true,
  ['rejected guild']=true,['rejected location']=true,['rejected life']=true,['non-Gnome HK']=true}
 local function outcomeRecord(e)
@@ -609,8 +628,10 @@ function A.FreshHonorRace(g)
  local ok,_,_,_,race=pcall(GetPlayerInfoByGUID,g)
  if ok and text(race)then return race end
 end
-function A.HonorSight(g,name,race,hostile,dead,t)
+function A.HonorSight(g,name,race,hostile,dead,t,unit)
  if A.killAwardActive or not public(g)or not player(g)then return end
+ if g==(A.Safe and A.Safe(UnitGUID,'player'))then return end
+ if dead==true and not A.db.dead[g]and A.IsFriendlyHonorVictim and A.IsFriendlyHonorVictim(g,t,unit)then return end
  A.honorSightings=A.honorSightings or{}
  local old=A.honorSightings[g]
  if dead==true and not old and not A.db.dead[g]then

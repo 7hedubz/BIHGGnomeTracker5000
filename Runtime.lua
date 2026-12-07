@@ -27,6 +27,35 @@ function A.Race(g)
   if ok and not A.Secret(race) then return race end
  end
 end
+-- Only positive, readable friendship excludes a potential HK victim. A dead
+-- enemy often cannot be attacked; false/unknown attackability alone is no proof.
+-- Reuse existing exposed units, never stored faction/guild/name assumptions.
+function A.IsFriendlyHonorVictim(g,t,exposedUnit)
+ if A.Secret(g)or type(g)~='string'then return false end
+ if g==A.Safe(UnitGUID,'player')then return true end
+ if type(UnitIsFriend)~='function'then return false end
+ local sight=(A.honorSightings or{})[g]
+ if sight and t>=sight.time and t-sight.time<=A.WINDOW then return false end
+ local units={'target','focus','mouseover'}
+ for unit in pairs(A.plates or{})do units[#units+1]=unit end
+ if A.Safe(IsInRaid)==true then
+  for i=1,math.min(A.Safe(GetNumGroupMembers)or 0,40)do units[#units+1]='raid'..i end
+ else
+  for i=1,math.min(A.Safe(GetNumSubgroupMembers)or 0,4)do units[#units+1]='party'..i end
+ end
+ -- A current unit callback can expose a nongroup friendly not otherwise in
+ -- the scan list. HonorSight supplies it without retaining friend/death data.
+ if exposedUnit then units[#units+1]=exposedUnit end
+ local friendly=false
+ for _,unit in ipairs(units)do
+  if A.Safe(UnitExists,unit)==true and A.Safe(UnitGUID,unit)==g then
+   local hostile=A.Safe(UnitCanAttack,'player',unit)
+   if hostile==true or A.Safe(UnitIsEnemy,'player',unit)==true then return false end
+   if hostile==false and A.Safe(UnitIsFriend,'player',unit)==true then friendly=true end
+  end
+ end
+ return friendly
+end
 -- A GUID-only callback after rearming can replay the previous life forever.
 -- Only an actually exposed, readable corpse can correlate it to the new life.
 function A.ReadableKillCorpse(g)
@@ -84,7 +113,7 @@ function A.Scan(unit,seen,forceAura)
   end
  end
  local hostile=A.Safe(UnitCanAttack,'player',unit)
- if A.HonorSight then A.HonorSight(g,name,freshRace,hostile,dead,t)end
+ if A.HonorSight then A.HonorSight(g,name,freshRace,hostile,dead,t,unit)end
  if type(hostile)~='boolean' then scanState.complete=false end
  local hp=A.Safe(UnitHealthMax,unit)
  local prior=A.GroupObserve and A.groupTargets[g]or A.encounters[g]
@@ -315,7 +344,7 @@ local function handler(_,event,...)
   if not A.Secret(arg1)and not A.Secret(arg2)and type(arg1)=='string'and arg1:match('^[%w%-]+$')
    and type(arg2)=='string'and arg2:match('^Player%-[%w%-]+$')then
    if A.ForgetNearby then A.ForgetNearby(arg2)end
-   if A.GroupDeath then A.GroupDeath(arg2,now(),nil,true,true)else A.Death(arg2,now(),nil,true)end
+   if A.GroupDeath then A.GroupDeath(arg2,now(),nil,true,true,arg1)else A.Death(arg2,now(),nil,true)end
   elseif A.MarkHonorUncertainty and(A.Secret(arg1)or A.Secret(arg2)or arg2==nil)then A.MarkHonorUncertainty(now())end
  elseif event=='CHAT_MSG_ADDON' then
   if A.Secret(arg1) or A.Secret(arg2) or A.Secret(arg3) or A.Secret(arg4) then return end

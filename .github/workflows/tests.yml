@@ -30,6 +30,7 @@ jobs:
       - run: luajit tests/chart_scope.lua .
       - run: luajit tests/group.lua .
       - run: luajit tests/honor_kills.lua .
+      - run: luajit tests/honor_correlation.lua .
       - run: luajit tests/honor_claims.lua .
       - run: luajit tests/observed_retirement.lua .
       - run: luajit tests/reported_only.lua .
